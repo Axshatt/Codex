@@ -224,6 +224,11 @@
             <div class="stat">Gesture: <span class="val" id="ui-gesture">None</span></div>
             <div class="stat">Spread: <span class="val" id="ui-spread">0%</span></div>
         </div>
+        <div class="panel">
+            <div class="stat">Wavelength: <span class="val" id="ui-wavelength">—nm</span></div>
+            <div class="stat">Spectrum Range: <span class="val" style="color: #888;">380 - 700nm</span></div>
+            <div class="stat">Distance: <span class="val" id="ui-distance">—</span></div>
+        </div>
     </div>
 
     <div id="themes" class="hidden">
@@ -285,6 +290,17 @@
         const uiFps = document.getElementById('ui-fps');
         const uiGesture = document.getElementById('ui-gesture');
         const uiSpread = document.getElementById('ui-spread');
+
+        // Wavelength tracking state
+        let smoothedDistance = null;
+        const emaFactor = 0.12; // Smooth EMA factor to reduce jitter
+        let minDist = 0.08;     // Calibrated min distance (hands touching)
+        let maxDist = 0.65;     // Calibrated max distance (arms extended)
+        let handsTouching = false;
+        let explosionFlash = 0; // Screen flash opacity for touch explosion
+
+        const uiWavelength = document.getElementById('ui-wavelength');
+        const uiDistance = document.getElementById('ui-distance');
 
         /**
          * INITIALIZATION
@@ -368,6 +384,50 @@
             osc.stop(audioCtx.currentTime + 0.15);
         }
 
+        function triggerExplosionSound() {
+            if (!audioCtx) return;
+            const now = audioCtx.currentTime;
+            
+            // Sweet synthesized impact: high chimes overlaying a deep bass rumble and decay
+            const oscSub = audioCtx.createOscillator();
+            const gainSub = audioCtx.createGain();
+            oscSub.type = 'triangle';
+            oscSub.frequency.setValueAtTime(80, now);
+            oscSub.frequency.exponentialRampToValueAtTime(30, now + 0.6);
+            gainSub.gain.setValueAtTime(0.8, now);
+            gainSub.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+            oscSub.connect(gainSub);
+            gainSub.connect(audioCtx.destination);
+            
+            const oscHigh1 = audioCtx.createOscillator();
+            const gainHigh1 = audioCtx.createGain();
+            oscHigh1.type = 'sine';
+            oscHigh1.frequency.setValueAtTime(600, now);
+            oscHigh1.frequency.exponentialRampToValueAtTime(1500, now + 0.4);
+            gainHigh1.gain.setValueAtTime(0.3, now);
+            gainHigh1.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+            oscHigh1.connect(gainHigh1);
+            gainHigh1.connect(audioCtx.destination);
+
+            const oscHigh2 = audioCtx.createOscillator();
+            const gainHigh2 = audioCtx.createGain();
+            oscHigh2.type = 'sawtooth';
+            oscHigh2.frequency.setValueAtTime(400, now);
+            oscHigh2.frequency.exponentialRampToValueAtTime(100, now + 0.5);
+            gainHigh2.gain.setValueAtTime(0.2, now);
+            gainHigh2.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+            oscHigh2.connect(gainHigh2);
+            gainHigh2.connect(audioCtx.destination);
+
+            oscSub.start(now);
+            oscHigh1.start(now);
+            oscHigh2.start(now);
+
+            oscSub.stop(now + 0.6);
+            oscHigh1.stop(now + 0.45);
+            oscHigh2.stop(now + 0.55);
+        }
+
         function updateHum(activeHands) {
             if (!audioCtx || !humGain) return;
             if (activeHands.length < 2) {
@@ -400,6 +460,56 @@
         // Convert normalized landmark to specific canvas scale (Note: canvas is horizontally flipped)
         function mapToCanvas(point) {
             return { x: point.x * width, y: point.y * height };
+        }
+
+        /**
+         * Converts a wavelength in nm to an RGB string.
+         * Maps colors according to the specified bands:
+         * 380–450nm violet, 450–495nm blue, 495–570nm green, 570–590nm yellow, 590–620nm orange, 620–700nm red
+         */
+        function wavelengthToRGB(wl) {
+            wl = Math.max(380, Math.min(700, wl));
+            let r = 0, g = 0, b = 0;
+
+            if (wl >= 380 && wl < 450) {
+                // Violet: LERP from (139, 0, 255) to (0, 0, 255)
+                const ratio = (wl - 380) / (450 - 380);
+                r = 139 * (1 - ratio);
+                g = 0;
+                b = 255;
+            } else if (wl >= 450 && wl < 495) {
+                // Blue: LERP from (0, 0, 255) to (0, 255, 0)
+                const ratio = (wl - 450) / (495 - 450);
+                r = 0;
+                g = 255 * ratio;
+                b = 255 * (1 - ratio);
+            } else if (wl >= 495 && wl < 570) {
+                // Green: LERP from (0, 255, 0) to (255, 255, 0)
+                const ratio = (wl - 495) / (570 - 495);
+                r = 255 * ratio;
+                g = 255;
+                b = 0;
+            } else if (wl >= 570 && wl < 590) {
+                // Yellow: LERP from (255, 255, 0) to (255, 127, 0)
+                const ratio = (wl - 570) / (590 - 570);
+                r = 255;
+                g = 255 * (1 - 0.5 * ratio);
+                b = 0;
+            } else if (wl >= 590 && wl < 620) {
+                // Orange: LERP from (255, 127, 0) to (255, 0, 0)
+                const ratio = (wl - 590) / (620 - 590);
+                r = 255;
+                g = 127 * (1 - ratio);
+                b = 0;
+            } else { // wl >= 620 && wl <= 700
+                // Red: LERP from (255, 0, 0) to (180, 0, 0)
+                const ratio = (wl - 620) / (700 - 620);
+                r = 255 - 75 * ratio;
+                g = 0;
+                b = 0;
+            }
+
+            return `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`;
         }
 
         let lastPinchState = [false, false]; // Prevents rapid re-triggering
@@ -465,6 +575,56 @@
                 life: 1.0,
                 color: color
             });
+        }
+
+        function triggerExplosion(h1, h2) {
+            const p1 = mapToCanvas(h1[9]);
+            const p2 = mapToCanvas(h2[9]);
+            const contactPos = {
+                x: (p1.x + p2.x) / 2,
+                y: (p1.y + p2.y) / 2
+            };
+
+            // Trigger audio
+            triggerExplosionSound();
+
+            // Set screen flash opacity
+            explosionFlash = 0.95;
+
+            // Spawn shockwaves
+            createShockwave(contactPos, '#ffffff');
+            setTimeout(() => {
+                createShockwave(contactPos, 'rgba(255, 0, 0, 0.4)');
+            }, 60);
+            setTimeout(() => {
+                createShockwave(contactPos, 'rgba(0, 0, 255, 0.4)');
+            }, 120);
+
+            // Spawn particles of all colors of the spectrum
+            const colors = [
+                '#ff0000', // Red
+                '#ff7f00', // Orange
+                '#ffff00', // Yellow
+                '#00ff00', // Green
+                '#0000ff', // Blue
+                '#8b00ff', // Violet
+                '#ffffff'  // White
+            ];
+
+            for (let i = 0; i < 90; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const speed = 4 + Math.random() * 16;
+                const color = colors[Math.floor(Math.random() * colors.length)];
+                particles.push({
+                    x: contactPos.x,
+                    y: contactPos.y,
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed,
+                    life: 1.0 + Math.random() * 0.4,
+                    color: color,
+                    size: Math.random() * 5 + 2
+                });
+            }
         }
 
         // Background Effect Engine
@@ -573,9 +733,78 @@
             // Process Hand Logic if present
             if (currentHands.length > 0) {
 
+                // Calculate wavelength-related details if 2 hands are present
+                let wavelength = null;
+                let wavelengthColor = null;
+
+                if (currentHands.length >= 2) {
+                    const h1 = currentHands[0];
+                    const h2 = currentHands[1];
+
+                    // 9 is Middle Finger MCP (Palm Center)
+                    const rawDist = getDist(h1[9], h2[9]);
+
+                    // Smooth distance signal
+                    if (smoothedDistance === null) {
+                        smoothedDistance = rawDist;
+                    } else {
+                        smoothedDistance = smoothedDistance * (1 - emaFactor) + rawDist * emaFactor;
+                    }
+
+                    // Auto-calibration: learn comfy range from user's current session
+                    if (rawDist > 0.03 && rawDist < 0.95) {
+                        if (rawDist < minDist) {
+                            minDist = Math.max(0.04, minDist * 0.95 + rawDist * 0.05);
+                        }
+                        if (rawDist > maxDist) {
+                            maxDist = Math.min(0.85, maxDist * 0.95 + rawDist * 0.05);
+                        }
+                    }
+
+                    // Map distance to visible spectrum
+                    const normalizedDistance = Math.max(0, Math.min(1, (smoothedDistance - minDist) / (maxDist - minDist)));
+                    wavelength = 380 + normalizedDistance * (700 - 380);
+                    wavelengthColor = wavelengthToRGB(wavelength);
+
+                    // Touch detection and Explosion trigger (debounced)
+                    const touchThreshold = 0.07;
+                    const currentTouch = rawDist < touchThreshold;
+                    if (currentTouch && !handsTouching) {
+                        triggerExplosion(h1, h2);
+                        handsTouching = true;
+                    } else if (!currentTouch && handsTouching) {
+                        handsTouching = false;
+                    }
+
+                    // Update HUD panel
+                    if (uiWavelength) {
+                        uiWavelength.innerText = Math.round(wavelength) + " nm";
+                        uiWavelength.style.color = wavelengthColor;
+                        uiWavelength.style.textShadow = `0 0 10px ${wavelengthColor}`;
+                    }
+                    if (uiDistance) {
+                        uiDistance.innerText = Math.round(normalizedDistance * 100) + "%";
+                    }
+                } else {
+                    // Fall back to idle state when 1 or 0 hands are tracked
+                    if (uiWavelength) {
+                        uiWavelength.innerText = "—nm";
+                        uiWavelength.style.color = '';
+                        uiWavelength.style.textShadow = '';
+                    }
+                    if (uiDistance) {
+                        uiDistance.innerText = "—";
+                    }
+                    smoothedDistance = null;
+                    handsTouching = false;
+                }
+
                 // 1. Draw Skeleton
                 currentHands.forEach((hand, handIndex) => {
-                    const glowColor = themes[currentTheme](time, handIndex, 2);
+                    // If wavelength mode is active, override skeleton color with wavelength (or white on touch)
+                    const glowColor = (currentHands.length >= 2) ?
+                        (handsTouching ? '#ffffff' : wavelengthColor) :
+                        themes[currentTheme](time, handIndex, 2);
 
                     // Draw MediaPipe skeleton connectors using custom styles
                     drawConnectors(ctx, hand, HAND_CONNECTIONS, {
@@ -590,7 +819,10 @@
                     // Only draw fingertips with intense bloom and spawn particles
                     FINGER_TIPS.forEach((tipIndex, idx) => {
                         const pt = mapToCanvas(hand[tipIndex]);
-                        const tipCol = themes[currentTheme](time, idx, FINGER_TIPS.length);
+                        // Spark color matches the active theme or wavelength color
+                        const tipCol = (currentHands.length >= 2) ?
+                            (handsTouching ? '#ffffff' : wavelengthColor) :
+                            themes[currentTheme](time, idx, FINGER_TIPS.length);
 
                         ctx.beginPath();
                         ctx.arc(pt.x, pt.y, 4, 0, Math.PI * 2);
@@ -610,13 +842,13 @@
                     const h1 = currentHands[0];
                     const h2 = currentHands[1];
 
-                    // A. Rainbow Connecting Lines
+                    // A. Wavelength-Mapped Connecting Lines
                     FINGER_TIPS.forEach((tipIndex, idx) => {
                         const pt1 = mapToCanvas(h1[tipIndex]);
                         const pt2 = mapToCanvas(h2[tipIndex]);
                         const dist = getDist(pt1, pt2);
 
-                        const col = themes[currentTheme](time, idx, FINGER_TIPS.length);
+                        const col = handsTouching ? '#ffffff' : wavelengthColor;
 
                         // Lightning electric arc when very close (but not touching)
                         if (dist < 150 && Math.random() > 0.5) {
@@ -643,20 +875,19 @@
 
                         // Create gradient that shifts over time
                         let grad = ctx.createLinearGradient(pt1.x, pt1.y, pt2.x, pt2.y);
-                        grad.addColorStop(0, themes[currentTheme](time, idx, 5));
-                        grad.addColorStop(0.5, themes[currentTheme](time, idx + 1, 5));
-                        grad.addColorStop(1, themes[currentTheme](time, idx + 2, 5));
+                        grad.addColorStop(0, col);
+                        grad.addColorStop(0.5, '#ffffff'); // bright core
+                        grad.addColorStop(1, col);
 
                         ctx.strokeStyle = grad;
-                        ctx.lineWidth = 4;
-                        ctx.shadowBlur = 10;
+                        ctx.lineWidth = handsTouching ? 8 : 4;
+                        ctx.shadowBlur = handsTouching ? 25 : 10;
                         ctx.shadowColor = col;
                         ctx.stroke();
                         ctx.shadowBlur = 0;
                     });
 
-                    // B. Mandala drawing if 10 tips are perfectly detected
-                    // (Assuming if we have 2 hands, we draw lines connecting all tips in a star)
+                    // B. Mandala drawing
                     if (h1 && h2) {
                         // Combine all 10 tips
                         let allTips = FINGER_TIPS.map(t => mapToCanvas(h1[t])).concat(
@@ -677,9 +908,84 @@
                             ctx.moveTo(t1.x, t1.y);
                             ctx.lineTo(t2.x, t2.y);
                         }
-                        ctx.strokeStyle = `rgba(255, 255, 255, 0.2)`;
-                        ctx.lineWidth = 1;
+                        
+                        ctx.strokeStyle = handsTouching ? `rgba(255, 255, 255, 0.5)` : wavelengthColor;
+                        ctx.lineWidth = handsTouching ? 2 : 1;
+                        ctx.globalAlpha = handsTouching ? 0.8 : 0.35;
                         ctx.stroke();
+                        ctx.restore();
+                    }
+
+                    // C. Wavelength overlay pill between hands
+                    if (h1 && h2) {
+                        const p1 = mapToCanvas(h1[9]);
+                        const p2 = mapToCanvas(h2[9]);
+                        const midX = (p1.x + p2.x) / 2;
+                        const midY = (p1.y + p2.y) / 2;
+
+                        ctx.save();
+                        const label = handsTouching ? "TOUCH !" : `${Math.round(wavelength)}nm`;
+                        const rangeLabel = "380 - 700nm";
+
+                        ctx.font = 'bold 24px "Inter", monospace';
+                        const labelWidth = ctx.measureText(label).width;
+
+                        ctx.font = '500 11px "Inter", monospace';
+                        const rangeWidth = ctx.measureText(rangeLabel).width;
+
+                        const textWidth = Math.max(labelWidth, rangeWidth);
+                        const paddingX = 18;
+                        const paddingY = 10;
+                        const rectW = textWidth + paddingX * 2;
+                        const rectH = handsTouching ? (24 + paddingY * 2) : (24 + 11 + 6 + paddingY * 2);
+
+                        // Translate to midpoint and scale horizontally by -1 to counteract the CSS mirroring
+                        ctx.translate(midX, midY);
+                        ctx.scale(-1, 1);
+
+                        const rectX = -rectW / 2;
+                        const rectY = -rectH / 2;
+
+                        // Draw rounded rect pill (with fallback)
+                        ctx.beginPath();
+                        if (ctx.roundRect) {
+                            ctx.roundRect(rectX, rectY, rectW, rectH, 14);
+                        } else {
+                            const r = 14;
+                            ctx.moveTo(rectX + r, rectY);
+                            ctx.arcTo(rectX + rectW, rectY, rectX + rectW, rectY + rectH, r);
+                            ctx.arcTo(rectX + rectW, rectY + rectH, rectX, rectY + rectH, r);
+                            ctx.arcTo(rectX, rectY + rectH, rectX, rectY, r);
+                            ctx.arcTo(rectX, rectY, rectX + rectW, rectY, r);
+                        }
+                        ctx.fillStyle = 'rgba(15, 15, 30, 0.75)';
+                        ctx.strokeStyle = handsTouching ? '#ffffff' : wavelengthColor;
+                        ctx.lineWidth = 1.5;
+                        ctx.shadowBlur = 12;
+                        ctx.shadowColor = handsTouching ? '#ffffff' : wavelengthColor;
+                        ctx.fill();
+                        ctx.stroke();
+
+                        // Draw text inside (origin is now the center of the pill)
+                        ctx.shadowBlur = 0; // Turn off shadow for crisp text rendering
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+
+                        if (handsTouching) {
+                            ctx.font = 'bold 24px "Inter", monospace';
+                            ctx.fillStyle = '#ffffff';
+                            ctx.fillText(label, 0, 0);
+                        } else {
+                            // Large Wavelength Value
+                            ctx.font = 'bold 24px "Inter", monospace';
+                            ctx.fillStyle = '#ffffff';
+                            ctx.fillText(label, 0, -8); // shift up
+
+                            // Small Range Description
+                            ctx.font = '500 11px "Inter", monospace';
+                            ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+                            ctx.fillText(rangeLabel, 0, 13); // shift down
+                        }
                         ctx.restore();
                     }
                 }
@@ -688,6 +994,15 @@
             }
 
             ctx.globalCompositeOperation = 'source-over'; // Restore
+
+            // Draw Full-Screen White Flash Overlay if active
+            if (explosionFlash > 0) {
+                ctx.save();
+                ctx.fillStyle = `rgba(255, 255, 255, ${explosionFlash})`;
+                ctx.fillRect(0, 0, width, height);
+                ctx.restore();
+                explosionFlash -= 0.05; // Decay rate
+            }
         }
 
         /**
